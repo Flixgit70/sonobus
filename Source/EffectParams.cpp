@@ -25,7 +25,7 @@ static String eqPara1FreqKey("p1freq");
 static String eqPara1QKey("p1q");
 static String eqPara2GainKey("p2gain");
 static String eqPara2FreqKey("p2freq");
-static String eqPara2QKey("p1q");
+static String eqPara2QKey("p2q");
 
 static String delayEnabledKey("enabled");
 static String delayTimeMsKey("delaytimems");

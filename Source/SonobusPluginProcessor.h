@@ -856,6 +856,8 @@ public:
     bool getUseUniversalFont() const { return mUseUniversalFont; }
 
 private:
+    friend struct SonobusStateTestAccess;
+    void mixPatchbayReceiveChannel(int peer, int stream, const AudioBuffer<float>& source, AudioBuffer<float>& destination, int samples, float gain);
     //==============================================================================
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SonobusAudioProcessor)
     
@@ -867,7 +869,7 @@ private:
 
         String name;
         float netbuf = 10.0f;
-        int   netbufauto;
+        int   netbufauto = 0;
         int   sendFormat = 4;
 
         float mainGain = 1.0f;

@@ -631,6 +631,8 @@ ValueTree ChannelGroupParams::getValueTree() const
     channelGroupTree.setProperty(channelStartIndexKey, chanStartIndex, nullptr);
     channelGroupTree.setProperty(numChannelsKey, numChannels, nullptr);
     channelGroupTree.setProperty(mutedKey, muted, nullptr);
+    channelGroupTree.setProperty("soloed", soloed, nullptr);
+    channelGroupTree.setProperty("centerPanLaw", centerPanLaw, nullptr);
 
     channelGroupTree.setProperty(peerPan1Key, panStereo[0], nullptr);
     channelGroupTree.setProperty(peerPan2Key, panStereo[1], nullptr);
@@ -674,6 +676,8 @@ void ChannelGroupParams::setFromValueTree(const ValueTree & channelGroupTree)
     chanStartIndex = channelGroupTree.getProperty(channelStartIndexKey, chanStartIndex);
     numChannels = channelGroupTree.getProperty(numChannelsKey, numChannels);
     muted = channelGroupTree.getProperty(mutedKey, muted);
+    soloed = channelGroupTree.getProperty("soloed", false);
+    centerPanLaw = channelGroupTree.getProperty("centerPanLaw", 0.596f);
     //pan = channelGroupTree.getProperty(peerMonoPanKey, pan);
     panStereo[0] = channelGroupTree.getProperty(peerPan1Key, panStereo[0]);
     panStereo[1] = channelGroupTree.getProperty(peerPan2Key, panStereo[1]);

@@ -1904,7 +1904,7 @@ bool SonobusAudioProcessor::getInputEqParams(int changroup, ParametricEqParams &
 
 void SonobusAudioProcessor::setInputGroupCount(int count)
 {
-    int newcnt = std::max(0, std::min(count, MAX_CHANGROUPS-1));
+    int newcnt = std::max(0, std::min(count, MAX_CHANGROUPS));
 
     mInputChannelGroupCount = newcnt;
 }
@@ -3314,8 +3314,6 @@ void SonobusAudioProcessor::doSendData()
 
     if (mPendingUnmute.get() && mPendingUnmuteAtStamp < Time::getMillisecondCounter() ) {
         DBG("UNMUTING ALL");
-        mState.getParameter(paramMainRecvMute)->setValueNotifyingHost(0.0f);
-
         mPendingUnmute = false;
     }
 
@@ -3324,10 +3322,9 @@ void SonobusAudioProcessor::doSendData()
         setupSourceFormatsForAll();
         mNeedsSampleSetup = false;
 
-        // reset all incoming by toggling muting
+        // Briefly silence incoming audio without modifying the saved host mute parameter.
         if (!mMainRecvMute.get()) {
-            DBG("Toggling main recv mute");
-            mState.getParameter(paramMainRecvMute)->setValueNotifyingHost(1.0f);
+            DBG("Temporarily silencing incoming audio");
             mPendingUnmuteAtStamp = Time::getMillisecondCounter() + 250;
             mPendingUnmute = true;
         }
@@ -4620,6 +4617,7 @@ void SonobusAudioProcessor::setPatchbaySendRoute(int inputChannel, int streamCha
         return;
     mPatchbaySendRoutesCustomized.store(true, std::memory_order_relaxed);
     mPatchbaySendRoutes[inputChannel][streamChannel].store(enabled, std::memory_order_relaxed);
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
 }
 
 bool SonobusAudioProcessor::getPatchbayReceiveRoute(int peerIndex, int streamChannel, int outputChannel) const
@@ -4637,6 +4635,7 @@ void SonobusAudioProcessor::setPatchbayReceiveRoute(int peerIndex, int streamCha
         return;
     mPatchbayReceiveRoutes[peerIndex][streamChannel][outputChannel].store(enabled, std::memory_order_relaxed);
     mPatchbayReceiveRoutesInitialized[peerIndex].store(true, std::memory_order_relaxed);
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
 }
 
 static float clampPatchbayGain(float gain)
@@ -4652,6 +4651,7 @@ float SonobusAudioProcessor::getPatchbaySendInputGain(int channel) const
 void SonobusAudioProcessor::setPatchbaySendInputGain(int channel, float gain)
 {
     if (channel >= 0 && channel < MAX_CHANNELS) mPatchbaySendInputGains[channel].store(clampPatchbayGain(gain), std::memory_order_relaxed);
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
 }
 
 float SonobusAudioProcessor::getPatchbaySendOutputGain(int channel) const
@@ -4662,6 +4662,7 @@ float SonobusAudioProcessor::getPatchbaySendOutputGain(int channel) const
 void SonobusAudioProcessor::setPatchbaySendOutputGain(int channel, float gain)
 {
     if (channel >= 0 && channel < MAX_CHANNELS) mPatchbaySendOutputGains[channel].store(clampPatchbayGain(gain), std::memory_order_relaxed);
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
 }
 
 float SonobusAudioProcessor::getPatchbaySendRouteGain(int input, int stream) const
@@ -4674,6 +4675,7 @@ void SonobusAudioProcessor::setPatchbaySendRouteGain(int input, int stream, floa
 {
     if (input >= 0 && input < MAX_CHANNELS && stream >= 0 && stream < MAX_CHANNELS)
         mPatchbaySendRouteGains[input][stream].store(clampPatchbayGain(gain), std::memory_order_relaxed);
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
 }
 
 float SonobusAudioProcessor::getPatchbayReceiveInputGain(int peer, int stream) const
@@ -4686,6 +4688,7 @@ void SonobusAudioProcessor::setPatchbayReceiveInputGain(int peer, int stream, fl
 {
     if (peer >= 0 && peer < MAX_PEERS && stream >= 0 && stream < MAX_CHANNELS)
         mPatchbayReceiveInputGains[peer][stream].store(clampPatchbayGain(gain), std::memory_order_relaxed);
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
 }
 
 float SonobusAudioProcessor::getPatchbayReceiveOutputGain(int channel) const
@@ -4696,6 +4699,7 @@ float SonobusAudioProcessor::getPatchbayReceiveOutputGain(int channel) const
 void SonobusAudioProcessor::setPatchbayReceiveOutputGain(int channel, float gain)
 {
     if (channel >= 0 && channel < MAX_CHANNELS) mPatchbayReceiveOutputGains[channel].store(clampPatchbayGain(gain), std::memory_order_relaxed);
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
 }
 
 float SonobusAudioProcessor::getPatchbayReceiveRouteGain(int peer, int stream, int output) const
@@ -4708,6 +4712,22 @@ void SonobusAudioProcessor::setPatchbayReceiveRouteGain(int peer, int stream, in
 {
     if (peer >= 0 && peer < MAX_PEERS && stream >= 0 && stream < MAX_CHANNELS && output >= 0 && output < MAX_CHANNELS)
         mPatchbayReceiveRouteGains[peer][stream][output].store(clampPatchbayGain(gain), std::memory_order_relaxed);
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+}
+
+void SonobusAudioProcessor::mixPatchbayReceiveChannel(int peer, int stream, const AudioBuffer<float>& source,
+                                                       AudioBuffer<float>& destination, int samples, float gain)
+{
+    if (peer < 0 || peer >= MAX_PEERS || stream < 0 || stream >= MAX_CHANNELS || stream >= source.getNumChannels())
+        return;
+    for (int output = 0; output < destination.getNumChannels() && output < MAX_CHANNELS; ++output) {
+        if (mPatchbayReceiveRoutes[peer][stream][output].load(std::memory_order_relaxed)) {
+            const float inputGain = mPatchbayReceiveInputGains[peer][stream].load(std::memory_order_relaxed);
+            const float routeGain = mPatchbayReceiveRouteGains[peer][stream][output].load(std::memory_order_relaxed);
+            const float outputGain = mPatchbayReceiveOutputGains[output].load(std::memory_order_relaxed);
+            destination.addFrom(output, 0, source, stream, 0, samples, gain * inputGain * routeGain * outputGain);
+        }
+    }
 }
 
 void SonobusAudioProcessor::clearPatchbayRoutes()
@@ -4723,6 +4743,7 @@ void SonobusAudioProcessor::clearPatchbayRoutes()
                 mPatchbayReceiveRoutes[peer][stream][output].store(false, std::memory_order_relaxed);
         mPatchbayReceiveRoutesInitialized[peer].store(true, std::memory_order_relaxed);
     }
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
 }
 
 int SonobusAudioProcessor::getPatchbaySendChannelCount() const
@@ -4747,7 +4768,7 @@ void SonobusAudioProcessor::setPatchbayInputLabel(int channel, const String& lab
         const ScopedLock lock(mPatchbayLabelsLock);
         mPatchbayInputLabels[channel] = label.substring(0, 48).trim();
     }
-    updateHostDisplay();
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
 }
 
 String SonobusAudioProcessor::getPatchbayOutputLabel(int channel) const
@@ -4766,13 +4787,13 @@ void SonobusAudioProcessor::setPatchbayOutputLabel(int channel, const String& la
         const ScopedLock lock(mPatchbayLabelsLock);
         mPatchbayOutputLabels[channel] = label.substring(0, 48).trim();
     }
-    updateHostDisplay();
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
 }
 
 void SonobusAudioProcessor::setPatchbayShowUserLabels(bool showUserLabels)
 {
     mPatchbayShowUserLabels.store(showUserLabels, std::memory_order_relaxed);
-    updateHostDisplay();
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
 }
 
 
@@ -5114,7 +5135,7 @@ void SonobusAudioProcessor::setRemotePeerChannelGroupCount(int index, int count)
     const ScopedReadLock sl (mCoreLock);
     if (index < mRemotePeers.size()) {
         RemotePeer * remote = mRemotePeers.getUnchecked(index);
-        int newcnt = std::max(0, std::min(count, MAX_CHANGROUPS-1));
+        int newcnt = std::max(0, std::min(count, MAX_CHANGROUPS));
         remote->numChanGroups = newcnt;
         remote->modifiedChanGroups = true;
         remote->modifiedMultiChanGroups = true;
@@ -7409,10 +7430,9 @@ void SonobusAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
             }
         }
 
-        // reset all incoming by toggling muting
+        // Briefly silence incoming audio without modifying the saved host mute parameter.
         if (!mMainRecvMute.get()) {
-            DBG("Toggling main recv mute");
-            mState.getParameter(paramMainRecvMute)->setValueNotifyingHost(1.0f);
+            DBG("Temporarily silencing incoming audio");
             mPendingUnmuteAtStamp = Time::getMillisecondCounter() + 250;
             mPendingUnmute = true;
         }
@@ -8237,7 +8257,7 @@ void SonobusAudioProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer
             bool forceSilent = false;
 
             // we get the stuff, but ignore it (either muted or others soloed)
-            if (!remote->recvActive || (anysoloed && !remote->soloed) || remote->resetSafetyMuted) {
+            if (!remote->recvActive || mPendingUnmute.get() || (anysoloed && !remote->soloed) || remote->resetSafetyMuted) {
 
                 usegain = 0.0f;
                 forceSilent = true;
@@ -8314,15 +8334,7 @@ void SonobusAudioProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer
                     const int streamChannel = group.chanStartIndex + source;
                     if (streamChannel < 0 || streamChannel >= remote->recvChannels || streamChannel >= MAX_CHANNELS)
                         continue;
-                    for (int output = 0; output < totalOutputChannels && output < MAX_CHANNELS; ++output) {
-                        if (mPatchbayReceiveRoutes[rindex][streamChannel][output].load(std::memory_order_relaxed))
-                        {
-                            const float inputGain = mPatchbayReceiveInputGains[rindex][streamChannel].load(std::memory_order_relaxed);
-                            const float routeGain = mPatchbayReceiveRouteGains[rindex][streamChannel][output].load(std::memory_order_relaxed);
-                            const float outputGain = mPatchbayReceiveOutputGains[output].load(std::memory_order_relaxed);
-                            tempBuffer.addFrom(output, 0, remote->workBuffer, streamChannel, 0, numSamples, adjgain * inputGain * routeGain * outputGain);
-                        }
-                    }
+                    mixPatchbayReceiveChannel(rindex, streamChannel, remote->workBuffer, tempBuffer, numSamples, adjgain);
                 }
 
                 if (doreverb) {
@@ -8953,15 +8965,16 @@ void SonobusAudioProcessor::getStateInformationWithOptions(MemoryBlock& destData
     extraChannelGroupsTree.appendChild(sbcg, nullptr);
 
     
+    // Participant audio settings belong to presets as well as host projects.
+    // Capture connected peers now, rather than relying on the disconnect cache.
     ValueTree peerCacheTree = tempstate.getOrCreateChildWithName(peerStateCacheMapKey, nullptr);
-    if (includecache) {
-        // update state with our recents info
+    {
+        const ScopedReadLock lock(mCoreLock);
+        for (auto* remote : mRemotePeers)
+            commitCacheForPeer(remote);
         peerCacheTree.removeAllChildren(nullptr);
-        for (auto & info : mPeerStateCacheMap) {
+        for (auto& info : mPeerStateCacheMap)
             peerCacheTree.appendChild(info.second.getValueTree(), nullptr);
-        }
-    } else {
-        tempstate.removeChild(peerCacheTree, nullptr);
     }
 
     // Patchbay routing and gains are not APVTS parameters, so persist them
@@ -9073,9 +9086,9 @@ void SonobusAudioProcessor::getStateInformationWithOptions(MemoryBlock& destData
     // copyState() may already contain PatchbayState restored from an earlier
     // host/preset load. Replace it so each serialized state has one current
     // snapshot; otherwise getChildWithName() can pick an older matrix on load.
-    const auto previousPatchbayTree = tempstate.getChildWithName("PatchbayState");
-    if (previousPatchbayTree.isValid())
-        tempstate.removeChild(previousPatchbayTree, nullptr);
+    for (int i = tempstate.getNumChildren(); --i >= 0;)
+        if (tempstate.getChild(i).hasType("PatchbayState"))
+            tempstate.removeChild(i, nullptr);
     tempstate.addChild(patchbayTree, -1, nullptr);
 
     if (xmlformat) {
@@ -9161,9 +9174,11 @@ void SonobusAudioProcessor::setStateInformationWithOptions (const void* data, in
                 const String name = child.getProperty("name", String());
 
                 if (type == "InputLabel" && channel >= 0 && channel < MAX_CHANNELS) {
-                    setPatchbayInputLabel(channel, name);
+                    const ScopedLock lock(mPatchbayLabelsLock);
+                    mPatchbayInputLabels[channel] = name.substring(0, 48).trim();
                 } else if (type == "OutputLabel" && channel >= 0 && channel < MAX_CHANNELS) {
-                    setPatchbayOutputLabel(channel, name);
+                    const ScopedLock lock(mPatchbayLabelsLock);
+                    mPatchbayOutputLabels[channel] = name.substring(0, 48).trim();
                 } else if (type == "SendRoute" && input >= 0 && input < MAX_CHANNELS && stream >= 0 && stream < MAX_CHANNELS) {
                     mPatchbaySendRoutes[input][stream].store(true, std::memory_order_relaxed);
                 } else if (type == "SendInputGain" && channel >= 0 && channel < MAX_CHANNELS) {
@@ -9290,7 +9305,7 @@ void SonobusAudioProcessor::setStateInformationWithOptions (const void* data, in
             ValueTree inputChannelGroupsTree = mState.state.getChildWithName(inputChannelGroupsStateKey);
             if (inputChannelGroupsTree.isValid()) {
                 
-                mInputChannelGroupCount = inputChannelGroupsTree.getProperty(numChanGroupsKey, (int)mInputChannelGroupCount);
+                mInputChannelGroupCount = jlimit(0, MAX_CHANGROUPS, (int)inputChannelGroupsTree.getProperty(numChanGroupsKey, (int)mInputChannelGroupCount));
                 
                 int i = 0;
                 for (auto channelGroupTree : inputChannelGroupsTree) {
@@ -9298,6 +9313,7 @@ void SonobusAudioProcessor::setStateInformationWithOptions (const void* data, in
                     if (i >= MAX_CHANGROUPS) break;
                     
                     mInputChannelGroups[i].params.setFromValueTree(channelGroupTree);
+                    mInputChannelGroups[i].commitAllParams();
                     
                     ++i;
                 }
@@ -9334,8 +9350,21 @@ void SonobusAudioProcessor::setStateInformationWithOptions (const void* data, in
         }
 
         
-        if (includecache) {
-            loadPeerCacheFromState();
+        loadPeerCacheFromState();
+        {
+            const ScopedReadLock lock(mCoreLock);
+            for (int index = 0; index < mRemotePeers.size(); ++index) {
+                auto* remote = mRemotePeers.getUnchecked(index);
+                if (findAndLoadCacheForPeer(remote)) {
+                    for (int group = 0; group < remote->numChanGroups && group < MAX_CHANGROUPS; ++group)
+                        remote->chanGroups[group].commitAllParams();
+                    if (getSampleRate() > 0.0) {
+                        if (remote->oursink && remote->echosink && remote->latencysink)
+                            setRemotePeerBufferTime(index, remote->buffertimeMs);
+                        setRemotePeerAudioCodecFormat(index, remote->formatIndex);
+                    }
+                }
+            }
         }
         
         // The host state is authoritative: restore every APVTS parameter as saved.
@@ -9470,7 +9499,7 @@ void SonobusAudioProcessor::PeerStateCache::setFromValueTree(const ValueTree & i
     netbuf = item.getProperty(peerNetbufKey, netbuf);
     netbufauto = item.getProperty(peerNetbufAutoKey, netbufauto);
     sendFormat = item.getProperty(peerSendFormatKey, sendFormat);
-    numChanGroups = std::max(0, std::min((int) (MAX_CHANGROUPS-1), (int)item.getProperty(numChanGroupsKey, numChanGroups)));
+    numChanGroups = std::max(0, std::min((int) MAX_CHANGROUPS, (int)item.getProperty(numChanGroupsKey, numChanGroups)));
 
     mainGain = item.getProperty(peerLevelKey, mainGain);
     orderPriority = item.getProperty(peerOrderPriorityKey, orderPriority);
@@ -9501,10 +9530,10 @@ void SonobusAudioProcessor::PeerStateCache::setFromValueTree(const ValueTree & i
     }
 
     // multistate
-    numMultiChanGroups = std::max(0, std::min((int) (MAX_CHANGROUPS-1), (int)item.getProperty(numMultiChanGroupsKey, numMultiChanGroups)));
+    numMultiChanGroups = std::max(0, std::min((int) MAX_CHANGROUPS, (int)item.getProperty(numMultiChanGroupsKey, numMultiChanGroups)));
     modifiedChanGroups = item.getProperty(modifiedChanGroupsKey, modifiedChanGroups);
 
-    ValueTree channelGroupsMultiTree = item.getChildWithName(channelGroupsStateKey);
+    ValueTree channelGroupsMultiTree = item.getChildWithName(channelGroupsMultiStateKey);
     if (channelGroupsMultiTree.isValid()) {
 
         int i = 0;

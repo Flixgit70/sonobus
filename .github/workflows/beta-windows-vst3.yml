@@ -73,13 +73,19 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Configure x64 build
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DUniversalBinary=OFF
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DUniversalBinary=OFF -DSONOBUS_BUILD_STATE_TESTS=ON
 
       - name: Build SonoBus VST3
         run: cmake --build build --config Release --target SonoBus_VST3 --parallel 4
 
       - name: Build SonoBus Streamer VST3
         run: cmake --build build --config Release --target SonoBusStreamer_VST3 --parallel 4
+
+      - name: Build state and routing tests
+        run: cmake --build build --config Release --target SonoBusStateRoundTripTests SonoBusStreamerStateRoundTripTests --parallel 4
+
+      - name: Verify state persistence and multichannel routing
+        run: ctest --test-dir build --build-config Release --output-on-failure --timeout 180
 
       - name: Package VST3 products
         shell: pwsh
@@ -97,6 +103,10 @@ jobs:
 
             - Fixes patchbay routing from additional VST3 inputs when host input and output buses share process-buffer channels.
             - Lets you assign and save custom labels for interface inputs and outputs in the patchbay.
+            - Fixes host state-change notifications for crosspoints, gains and labels.
+            - Restores participant buffer, codec and channel group settings in projects and presets, including all 64 channel groups.
+            - Fixes channel-group solo state and independent EQ Q values.
+            - Windows builds run persistence and audio routing tests for 18, 32 and 64 channels before publishing.
             - Includes Windows x64 VST3 builds for SonoBus and SonoBus Streamer.
             - This Windows-only build skips macOS products; the prior beta remains available for macOS.
           prerelease: true

@@ -520,6 +520,11 @@ private:
 
     void timerCallback() override
     {
+        const bool restoredLabelMode = processor.getPatchbayShowUserLabels();
+        if (showUserLabels != restoredLabelMode) {
+            showUserLabels = restoredLabelMode;
+            labelModeButton.setButtonText(showUserLabels ? TRANS("User labels") : TRANS("Default labels"));
+        }
         const int oldRows = rowPeers.size();
         const String oldSelection = selectedSourceKey;
         refreshReceiveRows();
